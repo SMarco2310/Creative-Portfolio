@@ -5,6 +5,8 @@ import { api } from "../convex/_generated/api";
 import Admin from "./pages/Admin";
 import Login from "./pages/Login";
 import { DEFAULT_PLACEHOLDER } from "./lib/placeholder";
+import { useProgressiveList } from "./hooks/useProgressiveList";
+import { useInfiniteScroll } from "./hooks/useInfiniteScroll";
 
 function ImageCard({ image, className, onOpen }) {
   const [isLoaded, setIsLoaded] = useState(false);
@@ -98,7 +100,6 @@ function ShareIcon() {
 }
 
 function HomePage({ onOpen }) {
-  const [visibleCount, setVisibleCount] = useState(6);
   const [isSingleColumn, setIsSingleColumn] = useState(window.innerWidth <= 1024);
   const rawImages = useQuery(api.images.listImages) ?? [];
 
@@ -125,8 +126,16 @@ function HomePage({ onOpen }) {
     placeholder: img.placeholder ?? DEFAULT_PLACEHOLDER,
   })).filter((img) => img.src !== null);
 
-  const visibleImages = supabaseImages.slice(0, visibleCount);
-  const canLoadMore = visibleCount < supabaseImages.length;
+  const {
+    visible: visibleImages,
+    hasMore,
+    showMore,
+  } = useProgressiveList(supabaseImages, { pageSize: 6 });
+  const { ref: loadMoreRef, isSupported: autoLoads } = useInfiniteScroll({
+    onLoadMore: showMore,
+    enabled: hasMore,
+    watch: visibleImages.length,
+  });
   const leftColumnImages = visibleImages.filter((_, index) => index % 2 === 0);
   const rightColumnImages = visibleImages.filter((_, index) => index % 2 === 1);
 
@@ -170,19 +179,15 @@ function HomePage({ onOpen }) {
         )}
       </section>
 
-      {canLoadMore ? (
-        <div className="load-more-wrap">
-          <button
-            type="button"
-            className="load-more-button"
-            onClick={() =>
-              setVisibleCount((currentCount) =>
-                Math.min(currentCount + 6, supabaseImages.length),
-              )
-            }
-          >
-            Load more
-          </button>
+      {hasMore ? (
+        <div className="load-more-wrap" ref={loadMoreRef}>
+          {/* Scrolling near this marker loads the next batch automatically.
+              The button only appears in browsers without IntersectionObserver. */}
+          {autoLoads ? null : (
+            <button type="button" className="load-more-button" onClick={showMore}>
+              Load more
+            </button>
+          )}
         </div>
       ) : null}
 

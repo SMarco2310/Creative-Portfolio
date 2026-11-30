@@ -22,5 +22,8 @@ export default defineSchema({
     starred: v.boolean(),
     sortOrder: v.number(),
     uploadedAt: v.number(),
+    // Pale dominant colour shown while the photo loads. Optional so images
+    // uploaded before this field existed remain valid.
+    placeholder: v.optional(v.string()),
   }).index("by_sort_order", ["sortOrder"]),
 });

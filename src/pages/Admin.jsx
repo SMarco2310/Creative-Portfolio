@@ -2,6 +2,10 @@ import { useEffect, useState, useRef } from 'react';
 import { useQuery, useMutation } from 'convex/react';
 import { api } from '../../convex/_generated/api';
 import { useNavigate } from 'react-router-dom';
+import { placeholderFromBlob, placeholderFromUrl } from '../lib/placeholder';
+
+// A missing colour must never block an upload: the card falls back to neutral.
+const safely = (promise) => promise.catch(() => undefined);
 
 export default function Admin() {
   const navigate = useNavigate();
@@ -16,6 +20,7 @@ export default function Admin() {
   const deleteImage = useMutation(api.images.deleteImage);
   const toggleStar = useMutation(api.images.toggleStar);
   const reorderImages = useMutation(api.images.reorderImages);
+  const setPlaceholder = useMutation(api.images.setPlaceholder);
 
   const [uploading, setUploading] = useState(false);
   const [selectedFiles, setSelectedFiles] = useState([]);
@@ -23,6 +28,7 @@ export default function Admin() {
   const [fullscreenImage, setFullscreenImage] = useState(null);
   const [toastMessage, setToastMessage] = useState(null);
   const [localOrder, setLocalOrder] = useState(null);
+  const [backfilling, setBackfilling] = useState(false);
 
   const dragItem = useRef();
   const dragOverItem = useRef();
@@ -77,6 +83,7 @@ export default function Admin() {
       setUploading(true);
       showToast('Uploading pictures...');
       for (const file of selectedFiles) {
+        const placeholder = (await safely(placeholderFromBlob(file))) ?? undefined;
         const postUrl = await generateUploadUrl({ token });
         const response = await fetch(postUrl, {
           method: 'POST',
@@ -85,7 +92,7 @@ export default function Admin() {
         });
         if (!response.ok) throw new Error('Upload failed: ' + response.statusText);
         const { storageId } = await response.json();
-        await saveImage({ storageId, fileName: file.name, token });
+        await saveImage({ storageId, fileName: file.name, placeholder, token });
       }
       setSelectedFiles([]);
       setPreviewUrls([]);
@@ -95,6 +102,21 @@ export default function Admin() {
     } finally {
       setUploading(false);
     }
+  };
+
+  const missingPlaceholders = images.filter((img) => !img.placeholder && img.url);
+
+  // One-off: compute colours for photos uploaded before they were stored.
+  const backfillPlaceholders = async () => {
+    setBackfilling(true);
+    let failed = 0;
+    for (const img of missingPlaceholders) {
+      const placeholder = await safely(placeholderFromUrl(img.url));
+      if (placeholder) await setPlaceholder({ id: img._id, placeholder, token });
+      else failed += 1;
+    }
+    setBackfilling(false);
+    showToast(failed ? `Done, ${failed} could not be processed.` : 'All placeholder colours generated.');
   };
 
   const cancelUpload = () => { setSelectedFiles([]); setPreviewUrls([]); };
@@ -161,6 +183,16 @@ export default function Admin() {
           </div>
         )}
       </section>
+
+      {missingPlaceholders.length > 0 && (
+        <section style={styles.uploadSection}>
+          <button onClick={backfillPlaceholders} disabled={backfilling} style={styles.cancelBtn}>
+            {backfilling
+              ? 'Generating colours...'
+              : `Generate placeholder colours (${missingPlaceholders.length} missing)`}
+          </button>
+        </section>
+      )}
 
       <div style={styles.gallery}>
         {displayImages.map((img, index) => (

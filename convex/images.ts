@@ -19,6 +19,7 @@ export const listImages = query({
         starred: img.starred,
         sortOrder: img.sortOrder,
         uploadedAt: img.uploadedAt,
+        placeholder: img.placeholder ?? null,
         url: await ctx.storage.getUrl(img.storageId),
       }))
     );
@@ -39,9 +40,10 @@ export const saveImage = mutation({
   args: {
     storageId: v.id("_storage"),
     fileName: v.string(),
+    placeholder: v.optional(v.string()),
     token: v.string(),
   },
-  handler: async (ctx, { storageId, fileName, token }) => {
+  handler: async (ctx, { storageId, fileName, placeholder, token }) => {
     await requireToken(ctx, token);
 
     // New images go to the front (sortOrder 0), push existing ones down.
@@ -56,6 +58,7 @@ export const saveImage = mutation({
       starred: false,
       sortOrder: 0,
       uploadedAt: Date.now(),
+      placeholder,
     });
   },
 });
@@ -106,5 +109,14 @@ export const reorderImages = mutation({
     for (let i = 0; i < orderedIds.length; i++) {
       await ctx.db.patch(orderedIds[i], { sortOrder: i });
     }
+  },
+});
+
+/** Protected: store a placeholder colour for an existing image (backfill). */
+export const setPlaceholder = mutation({
+  args: { id: v.id("images"), placeholder: v.string(), token: v.string() },
+  handler: async (ctx, { id, placeholder, token }) => {
+    await requireToken(ctx, token);
+    await ctx.db.patch(id, { placeholder });
   },
 });

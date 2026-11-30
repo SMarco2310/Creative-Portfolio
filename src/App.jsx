@@ -4,107 +4,10 @@ import { useQuery } from "convex/react";
 import { api } from "../convex/_generated/api";
 import Admin from "./pages/Admin";
 import Login from "./pages/Login";
-
-function toPaleRgb(red, green, blue) {
-  const mix = 0.78;
-  return `rgb(${Math.round(red + (255 - red) * mix)}, ${Math.round(
-    green + (255 - green) * mix,
-  )}, ${Math.round(blue + (255 - blue) * mix)})`;
-}
-
-function getDominantPlaceholder(imageSource) {
-  return new Promise((resolve, reject) => {
-    const probe = new Image();
-    probe.decoding = "async";
-    probe.onload = () => {
-      const canvas = document.createElement("canvas");
-      const context = canvas.getContext("2d", { willReadFrequently: true });
-
-      if (!context) {
-        resolve(null);
-        return;
-      }
-
-      const sampleSize = 24;
-      canvas.width = sampleSize;
-      canvas.height = sampleSize;
-      context.drawImage(probe, 0, 0, sampleSize, sampleSize);
-
-      const { data } = context.getImageData(0, 0, sampleSize, sampleSize);
-      const buckets = new Map();
-
-      for (let index = 0; index < data.length; index += 4) {
-        const alpha = data[index + 3];
-        if (alpha < 128) {
-          continue;
-        }
-
-        const red = data[index];
-        const green = data[index + 1];
-        const blue = data[index + 2];
-
-        // Reduce color noise before counting dominant tones.
-        const key = [
-          Math.round(red / 32) * 32,
-          Math.round(green / 32) * 32,
-          Math.round(blue / 32) * 32,
-        ].join(",");
-
-        const current = buckets.get(key);
-        if (current) {
-          current.count += 1;
-          current.red += red;
-          current.green += green;
-          current.blue += blue;
-        } else {
-          buckets.set(key, {
-            count: 1,
-            red,
-            green,
-            blue,
-          });
-        }
-      }
-
-      const dominant = [...buckets.values()].sort((left, right) => right.count - left.count)[0];
-      if (!dominant) {
-        resolve(null);
-        return;
-      }
-
-      resolve(
-        toPaleRgb(
-          dominant.red / dominant.count,
-          dominant.green / dominant.count,
-          dominant.blue / dominant.count,
-        ),
-      );
-    };
-    probe.onerror = reject;
-    probe.src = imageSource;
-  });
-}
-
+import { DEFAULT_PLACEHOLDER } from "./lib/placeholder";
 
 function ImageCard({ image, className, onOpen }) {
   const [isLoaded, setIsLoaded] = useState(false);
-  const [placeholderColor, setPlaceholderColor] = useState(image.placeholder ?? "#ece7df");
-
-  useEffect(() => {
-    let isActive = true;
-
-    getDominantPlaceholder(image.src)
-      .then((color) => {
-        if (isActive && color) {
-          setPlaceholderColor(color);
-        }
-      })
-      .catch(() => {});
-
-    return () => {
-      isActive = false;
-    };
-  }, [image.placeholder, image.src]);
 
   return (
     <button
@@ -113,7 +16,7 @@ function ImageCard({ image, className, onOpen }) {
       onClick={() => onOpen(image)}
       onContextMenu={(e) => e.preventDefault()}
       aria-label={`Open ${image.alt}`}
-      style={{ backgroundColor: placeholderColor }}
+      style={{ backgroundColor: image.placeholder }}
     >
       <img
         src={image.src}
@@ -219,7 +122,7 @@ function HomePage({ onOpen }) {
     alt: img.fileName,
     position: "50% 50%",
     className: classes[i % classes.length],
-    placeholder: "#ece7df",
+    placeholder: img.placeholder ?? DEFAULT_PLACEHOLDER,
   })).filter((img) => img.src !== null);
 
   const visibleImages = supabaseImages.slice(0, visibleCount);

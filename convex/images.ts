@@ -1,6 +1,36 @@
 import { v } from "convex/values";
 import { mutation, query } from "./_generated/server";
 import { requireToken } from "./auth";
+import { variant } from "./schema";
+import type { Doc, Id } from "./_generated/dataModel";
+import type { MutationCtx } from "./_generated/server";
+
+const MAX_VARIANTS = 6;
+
+const optimisedFields = {
+  width: v.number(),
+  height: v.number(),
+  variants: v.array(variant),
+  variantColorSpace: v.string(),
+  placeholder: v.optional(v.string()),
+};
+
+function assertVariants(variants: { width: number }[]) {
+  if (variants.length === 0 || variants.length > MAX_VARIANTS) {
+    throw new Error(`Expected 1-${MAX_VARIANTS} variants, got ${variants.length}`);
+  }
+}
+
+/** Every storage file belonging to an image: the original plus its variants. */
+function storageIdsOf(image: Doc<"images">): Id<"_storage">[] {
+  return [image.storageId, ...(image.variants ?? []).map((item) => item.storageId)];
+}
+
+async function deleteFiles(ctx: MutationCtx, ids: Id<"_storage">[]) {
+  for (const id of ids) {
+    await ctx.storage.delete(id);
+  }
+}
 
 /** Public: list all images sorted by sortOrder. */
 export const listImages = query({
@@ -20,7 +50,17 @@ export const listImages = query({
         sortOrder: img.sortOrder,
         uploadedAt: img.uploadedAt,
         placeholder: img.placeholder ?? null,
+        width: img.width ?? null,
+        height: img.height ?? null,
+        variantColorSpace: img.variantColorSpace ?? null,
         url: await ctx.storage.getUrl(img.storageId),
+        variants: await Promise.all(
+          (img.variants ?? []).map(async (item) => ({
+            width: item.width,
+            height: item.height,
+            url: await ctx.storage.getUrl(item.storageId),
+          })),
+        ),
       }))
     );
   },
@@ -41,10 +81,15 @@ export const saveImage = mutation({
     storageId: v.id("_storage"),
     fileName: v.string(),
     placeholder: v.optional(v.string()),
+    width: v.optional(v.number()),
+    height: v.optional(v.number()),
+    variants: v.optional(v.array(variant)),
+    variantColorSpace: v.optional(v.string()),
     token: v.string(),
   },
-  handler: async (ctx, { storageId, fileName, placeholder, token }) => {
+  handler: async (ctx, { token, ...image }) => {
     await requireToken(ctx, token);
+    if (image.variants) assertVariants(image.variants);
 
     // New images go to the front (sortOrder 0), push existing ones down.
     const all = await ctx.db.query("images").collect();
@@ -53,12 +98,10 @@ export const saveImage = mutation({
     }
 
     await ctx.db.insert("images", {
-      storageId,
-      fileName,
+      ...image,
       starred: false,
       sortOrder: 0,
       uploadedAt: Date.now(),
-      placeholder,
     });
   },
 });
@@ -72,8 +115,8 @@ export const deleteImage = mutation({
     const image = await ctx.db.get(id);
     if (!image) throw new Error("Image not found");
 
-    await ctx.storage.delete(image.storageId);
     await ctx.db.delete(id);
+    await deleteFiles(ctx, storageIdsOf(image));
 
     // Re-normalise sortOrder after deletion.
     const remaining = await ctx.db
@@ -112,11 +155,25 @@ export const reorderImages = mutation({
   },
 });
 
-/** Protected: store a placeholder colour for an existing image (backfill). */
-export const setPlaceholder = mutation({
-  args: { id: v.id("images"), placeholder: v.string(), token: v.string() },
-  handler: async (ctx, { id, placeholder, token }) => {
+/**
+ * Protected: attach (or replace) web-sized variants for an existing image.
+ * Replaced variant files are deleted so re-optimising never leaks storage.
+ */
+export const setOptimised = mutation({
+  args: { id: v.id("images"), token: v.string(), ...optimisedFields },
+  handler: async (ctx, { id, token, ...optimised }) => {
     await requireToken(ctx, token);
-    await ctx.db.patch(id, { placeholder });
+    assertVariants(optimised.variants);
+
+    const image = await ctx.db.get(id);
+    if (!image) throw new Error("Image not found");
+
+    const kept = new Set(optimised.variants.map((item) => item.storageId));
+    const replaced = (image.variants ?? [])
+      .map((item) => item.storageId)
+      .filter((storageId) => !kept.has(storageId));
+
+    await ctx.db.patch(id, optimised);
+    await deleteFiles(ctx, replaced);
   },
 });

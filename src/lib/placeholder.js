@@ -1,15 +1,14 @@
 /**
  * Placeholder colours for gallery cards.
  *
- * The colour is computed ONCE, in the admin, at upload time, and stored with
- * the image in Convex. Visitors never compute it: doing so in the browser
- * means downloading the full photo before the card is even visible, which
- * defeats `loading="lazy"`.
+ * The colour is computed ONCE, in the admin, while creating the photo's web
+ * versions (see imageVariants.js), and stored with the image in Convex.
+ * Visitors never compute it: doing so in the browser means downloading the
+ * full photo before the card is even visible, which defeats lazy loading.
  */
 
 export const DEFAULT_PLACEHOLDER = "#ece7df";
 
-const SAMPLE_SIZE = 24;
 const PALE_MIX = 0.78;
 
 function toPaleRgb(red, green, blue) {
@@ -49,42 +48,4 @@ export function dominantColorFromPixels(data) {
     dominant.green / dominant.count,
     dominant.blue / dominant.count,
   );
-}
-
-function loadImage(url) {
-  return new Promise((resolve, reject) => {
-    const image = new Image();
-    image.decoding = "async";
-    image.onload = () => resolve(image);
-    image.onerror = () => reject(new Error("Could not decode image"));
-    image.src = url;
-  });
-}
-
-/**
- * Compute the placeholder from a local Blob/File. A blob: URL is same-origin,
- * so the canvas is never "tainted" and getImageData is allowed.
- */
-export async function placeholderFromBlob(blob) {
-  const objectUrl = URL.createObjectURL(blob);
-  try {
-    const image = await loadImage(objectUrl);
-    const canvas = document.createElement("canvas");
-    canvas.width = SAMPLE_SIZE;
-    canvas.height = SAMPLE_SIZE;
-    const context = canvas.getContext("2d", { willReadFrequently: true });
-    if (!context) return null;
-
-    context.drawImage(image, 0, 0, SAMPLE_SIZE, SAMPLE_SIZE);
-    return dominantColorFromPixels(context.getImageData(0, 0, SAMPLE_SIZE, SAMPLE_SIZE).data);
-  } finally {
-    URL.revokeObjectURL(objectUrl);
-  }
-}
-
-/** For images uploaded before colours were stored: fetch once, then compute. */
-export async function placeholderFromUrl(url) {
-  const response = await fetch(url);
-  if (!response.ok) throw new Error(`Fetch failed (${response.status})`);
-  return placeholderFromBlob(await response.blob());
 }

@@ -2,10 +2,15 @@ import { useEffect, useState, useRef } from 'react';
 import { useQuery, useMutation } from 'convex/react';
 import { api } from '../../convex/_generated/api';
 import { useNavigate } from 'react-router-dom';
-import { placeholderFromBlob, placeholderFromUrl } from '../lib/placeholder';
+import { supportsWideColor } from '../lib/imageVariants';
+import {
+  needsOptimising,
+  optimiseAndUploadVariants,
+  thumbnailUrl,
+  uploadBlob,
+} from '../lib/photoUpload';
 
-// A missing colour must never block an upload: the card falls back to neutral.
-const safely = (promise) => promise.catch(() => undefined);
+const canDoWideColor = supportsWideColor();
 
 export default function Admin() {
   const navigate = useNavigate();
@@ -20,7 +25,8 @@ export default function Admin() {
   const deleteImage = useMutation(api.images.deleteImage);
   const toggleStar = useMutation(api.images.toggleStar);
   const reorderImages = useMutation(api.images.reorderImages);
-  const setPlaceholder = useMutation(api.images.setPlaceholder);
+  const setOptimised = useMutation(api.images.setOptimised);
+  const getUploadUrl = () => generateUploadUrl({ token });
 
   const [uploading, setUploading] = useState(false);
   const [selectedFiles, setSelectedFiles] = useState([]);
@@ -28,7 +34,9 @@ export default function Admin() {
   const [fullscreenImage, setFullscreenImage] = useState(null);
   const [toastMessage, setToastMessage] = useState(null);
   const [localOrder, setLocalOrder] = useState(null);
-  const [backfilling, setBackfilling] = useState(false);
+  const [optimising, setOptimising] = useState(false);
+  // Persistent status while a long batch runs (toasts disappear after 4s).
+  const [progress, setProgress] = useState(null);
 
   const dragItem = useRef();
   const dragOverItem = useRef();
@@ -78,45 +86,58 @@ export default function Admin() {
     setPreviewUrls(files.map((f) => URL.createObjectURL(f)));
   };
 
+  // Each file is resized BEFORE anything is uploaded, so an unreadable file
+  // (e.g. HEIC) is skipped without leaving a half-uploaded photo behind.
+  // One bad file never stops the rest of the batch.
   const uploadAll = async () => {
-    try {
-      setUploading(true);
-      showToast('Uploading pictures...');
-      for (const file of selectedFiles) {
-        const placeholder = (await safely(placeholderFromBlob(file))) ?? undefined;
-        const postUrl = await generateUploadUrl({ token });
-        const response = await fetch(postUrl, {
-          method: 'POST',
-          headers: { 'Content-Type': file.type },
-          body: file,
-        });
-        if (!response.ok) throw new Error('Upload failed: ' + response.statusText);
-        const { storageId } = await response.json();
-        await saveImage({ storageId, fileName: file.name, placeholder, token });
+    setUploading(true);
+    const failures = [];
+    for (const [index, file] of selectedFiles.entries()) {
+      setProgress(`Optimising and uploading ${index + 1} of ${selectedFiles.length}: ${file.name}`);
+      try {
+        const optimised = await optimiseAndUploadVariants(file, getUploadUrl);
+        const storageId = await uploadBlob(getUploadUrl, file);
+        await saveImage({ storageId, fileName: file.name, ...optimised, token });
+      } catch (error) {
+        failures.push(`${file.name}: ${error.message}`);
       }
-      setSelectedFiles([]);
-      setPreviewUrls([]);
+    }
+    setProgress(null);
+    setUploading(false);
+    setSelectedFiles([]);
+    setPreviewUrls([]);
+    if (failures.length) {
+      alert(`${failures.length} of ${selectedFiles.length} could not be uploaded:\n\n${failures.join('\n')}`);
+    } else {
       showToast('Upload successful!');
-    } catch (error) {
-      showToast('Upload failed: ' + error.message);
-    } finally {
-      setUploading(false);
     }
   };
 
-  const missingPlaceholders = images.filter((img) => !img.placeholder && img.url);
+  const toOptimise = images.filter((img) => needsOptimising(img, canDoWideColor));
 
-  // One-off: compute colours for photos uploaded before they were stored.
-  const backfillPlaceholders = async () => {
-    setBackfilling(true);
-    let failed = 0;
-    for (const img of missingPlaceholders) {
-      const placeholder = await safely(placeholderFromUrl(img.url));
-      if (placeholder) await setPlaceholder({ id: img._id, placeholder, token });
-      else failed += 1;
+  // Creates web-sized versions for photos uploaded before optimisation existed
+  // (and redoes Firefox-made ones in wide colour when run from Chrome).
+  const optimiseExisting = async () => {
+    setOptimising(true);
+    const failures = [];
+    for (const [index, img] of toOptimise.entries()) {
+      setProgress(`Optimising ${index + 1} of ${toOptimise.length}: ${img.fileName}`);
+      try {
+        const response = await fetch(img.url);
+        if (!response.ok) throw new Error(`Could not download original (${response.status})`);
+        const optimised = await optimiseAndUploadVariants(await response.blob(), getUploadUrl);
+        await setOptimised({ id: img._id, ...optimised, token });
+      } catch (error) {
+        failures.push(`${img.fileName}: ${error.message}`);
+      }
     }
-    setBackfilling(false);
-    showToast(failed ? `Done, ${failed} could not be processed.` : 'All placeholder colours generated.');
+    setProgress(null);
+    setOptimising(false);
+    if (failures.length) {
+      alert(`${failures.length} photo(s) could not be optimised:\n\n${failures.join('\n')}`);
+    } else {
+      showToast('All photos optimised.');
+    }
   };
 
   const cancelUpload = () => { setSelectedFiles([]); setPreviewUrls([]); };
@@ -167,7 +188,7 @@ export default function Admin() {
               ))}
             </div>
             <div style={styles.previewActions}>
-              <button onClick={uploadAll} disabled={uploading} style={styles.uploadBtn}>
+              <button onClick={uploadAll} disabled={uploading || optimising} style={styles.uploadBtn}>
                 {uploading ? (
                   <span style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', justifyContent: 'center' }}>
                     <svg width="16" height="16" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ animation: 'spin 1s linear infinite' }}>
@@ -184,12 +205,18 @@ export default function Admin() {
         )}
       </section>
 
-      {missingPlaceholders.length > 0 && (
+      {!canDoWideColor && (
+        <p style={styles.notice}>
+          This browser can't keep wide colour (Display P3) when resizing, so web versions made here
+          will look slightly duller. Originals are always kept untouched. For best colour, upload from
+          Chrome or Edge, or open this page there later and run "Optimise photos" to redo them.
+        </p>
+      )}
+
+      {toOptimise.length > 0 && (
         <section style={styles.uploadSection}>
-          <button onClick={backfillPlaceholders} disabled={backfilling} style={styles.cancelBtn}>
-            {backfilling
-              ? 'Generating colours...'
-              : `Generate placeholder colours (${missingPlaceholders.length} missing)`}
+          <button onClick={optimiseExisting} disabled={optimising || uploading} style={styles.cancelBtn}>
+            {optimising ? 'Optimising...' : `Optimise photos (${toOptimise.length})`}
           </button>
         </section>
       )}
@@ -203,7 +230,7 @@ export default function Admin() {
             onDragEnd={drop}
             onDragOver={(e) => e.preventDefault()}
           >
-            <img src={img.url} alt={img.fileName} style={{ ...styles.image, cursor: 'pointer' }} onClick={() => setFullscreenImage(img.url)} />
+            <img src={thumbnailUrl(img)} alt={img.fileName} loading="lazy" style={{ ...styles.image, cursor: 'pointer' }} onClick={() => setFullscreenImage(img.variants?.at(-1)?.url ?? img.url)} />
             <div style={styles.cardActions}>
               <button onClick={() => handleToggleStar(img)} style={{ ...styles.actionBtn, background: img.starred ? '#1a1a1a' : 'transparent', color: img.starred ? '#fff' : '#1a1a1a' }}>
                 {img.starred ? '★ Starred' : '☆ Star'}
@@ -219,7 +246,7 @@ export default function Admin() {
           <img src={fullscreenImage} alt="fullscreen preview" style={styles.lightboxImg} />
         </div>
       )}
-      {toastMessage && <div style={styles.toast}>{toastMessage}</div>}
+      {(progress || toastMessage) && <div style={styles.toast} role="status">{progress ?? toastMessage}</div>}
     </div>
   );
 }
@@ -244,5 +271,6 @@ const styles = {
   cancelBtn: { display: 'inline-block', padding: '0.8rem 1.5rem', backgroundColor: '#fff', color: '#1a1a1a', border: '1px solid #1a1a1a', cursor: 'pointer', fontFamily: 'inherit' },
   lightbox: { position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(26, 26, 26, 0.95)', display: 'flex', justifyContent: 'center', alignItems: 'center', zIndex: 1000, cursor: 'pointer' },
   lightboxImg: { maxWidth: '90%', maxHeight: '90%', objectFit: 'contain' },
+  notice: { margin: '0 0 1.5rem', padding: '1rem', border: '1px solid #d9c9a8', background: '#fbf4e4', color: '#5a4a2a', lineHeight: 1.5, maxWidth: '60rem' },
   toast: { position: 'fixed', bottom: '2rem', left: '50%', transform: 'translateX(-50%)', backgroundColor: '#1a1a1a', color: '#fff', padding: '1rem 2rem', borderRadius: '4px', boxShadow: '0 4px 12px rgba(0,0,0,0.15)', zIndex: 2000 },
 };

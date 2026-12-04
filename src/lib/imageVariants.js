@@ -18,7 +18,10 @@ import { dominantColorFromPixels } from "./placeholder";
  * width: a portrait sized by width would get a 2560x3840 "large" version,
  * far more than any screen shows, since portraits are limited by height.
  */
-export const VARIANT_LONG_EDGES = [640, 1280, 2560];
+// 1920 closes the gap browsers hit most: a phone at 3x needs ~1120px for a
+// full-width portrait, and a 2x laptop ~1420px for a half-width landscape.
+// Without it both rounded up to the 2560 file.
+export const VARIANT_LONG_EDGES = [640, 1280, 1920, 2560];
 
 const QUALITY = 0.85;
 const PLACEHOLDER_SAMPLE = 24;

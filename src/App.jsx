@@ -7,6 +7,7 @@ import Login from "./pages/Login";
 import { DEFAULT_PLACEHOLDER } from "./lib/placeholder";
 import { useProgressiveList } from "./hooks/useProgressiveList";
 import { useInfiniteScroll } from "./hooks/useInfiniteScroll";
+import { GALLERY_SIZES, lightboxSizes, toDisplayImage } from "./lib/responsiveImage";
 
 function ImageCard({ image, className, onOpen }) {
   const [isLoaded, setIsLoaded] = useState(false);
@@ -22,6 +23,8 @@ function ImageCard({ image, className, onOpen }) {
     >
       <img
         src={image.src}
+        srcSet={image.srcSet}
+        sizes={image.srcSet ? GALLERY_SIZES : undefined}
         alt={image.alt}
         // The first photos are what visitors see first: fetch them now and
         // ahead of everything else. The rest wait until they are near view.
@@ -121,8 +124,8 @@ function HomePage({ onOpen }) {
     return a.sortOrder - b.sortOrder;
   });
 
-  const supabaseImages = sorted.map((img, i) => ({
-    src: img.url,
+  const galleryImages = sorted.map((img, i) => ({
+    ...toDisplayImage(img),
     alt: img.fileName,
     position: "50% 50%",
     className: classes[i % classes.length],
@@ -134,7 +137,7 @@ function HomePage({ onOpen }) {
     visible: visibleImages,
     hasMore,
     showMore,
-  } = useProgressiveList(supabaseImages, { pageSize: 6 });
+  } = useProgressiveList(galleryImages, { pageSize: 6 });
   const { ref: loadMoreRef, isSupported: autoLoads } = useInfiniteScroll({
     onLoadMore: showMore,
     enabled: hasMore,
@@ -465,9 +468,11 @@ export function PortfolioApp() {
             >
               ×
             </button>
-            <img 
-              src={activeImage.src} 
-              alt={activeImage.alt} 
+            <img
+              src={activeImage.src}
+              srcSet={activeImage.srcSet}
+              sizes={activeImage.srcSet ? lightboxSizes(activeImage.width, activeImage.height) : undefined}
+              alt={activeImage.alt}
               style={{
                 userSelect: 'none', 
                 WebkitUserDrag: 'none'

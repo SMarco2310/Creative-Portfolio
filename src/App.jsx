@@ -23,7 +23,10 @@ function ImageCard({ image, className, onOpen }) {
       <img
         src={image.src}
         alt={image.alt}
-        loading="lazy"
+        // The first photos are what visitors see first: fetch them now and
+        // ahead of everything else. The rest wait until they are near view.
+        loading={image.priority ? "eager" : "lazy"}
+        fetchPriority={image.priority ? "high" : "auto"}
         decoding="async"
         onLoad={() => setIsLoaded(true)}
         style={{ 
@@ -124,6 +127,7 @@ function HomePage({ onOpen }) {
     position: "50% 50%",
     className: classes[i % classes.length],
     placeholder: img.placeholder ?? DEFAULT_PLACEHOLDER,
+    priority: i < 2,
   })).filter((img) => img.src !== null);
 
   const {

@@ -60,11 +60,38 @@ function createCanvas(width, height, colorSpace) {
 }
 
 /**
+ * Let the browser breathe between heavy canvas steps. Without this, resizing a
+ * very large photo blocks the page long enough for Chrome to show "Page
+ * unresponsive". setTimeout is avoided because Chrome slows timers to ~1/s in
+ * background tabs; scheduler.yield / MessageChannel are not throttled that way.
+ */
+function yieldToBrowser() {
+  if (globalThis.scheduler?.yield) return globalThis.scheduler.yield();
+  return new Promise((resolve) => {
+    const channel = new MessageChannel();
+    channel.port1.onmessage = () => resolve();
+    channel.port2.postMessage(null);
+  });
+}
+
+/**
+ * Free a canvas's pixel memory now instead of whenever garbage collection runs.
+ * A 10000x7000 photo's first halving step alone is ~140 MB; across a batch of
+ * large photos, waiting for GC is how a tab runs out of memory.
+ */
+function release(canvas) {
+  if (canvas instanceof HTMLCanvasElement) {
+    canvas.width = 0;
+    canvas.height = 0;
+  }
+}
+
+/**
  * Shrink in halving steps, then one final step. A single 6000px -> 640px draw
  * skips most source pixels and produces jagged edges and moiré; halving keeps
  * fine detail (hair, fabric, foliage) clean.
  */
-function downscale(source, sourceWidth, sourceHeight, targetWidth, targetHeight, colorSpace) {
+async function downscale(source, sourceWidth, sourceHeight, targetWidth, targetHeight, colorSpace) {
   let current = source;
   let width = sourceWidth;
   let height = sourceHeight;
@@ -74,15 +101,19 @@ function downscale(source, sourceWidth, sourceHeight, targetWidth, targetHeight,
     const nextHeight = Math.round(height / 2);
     const { canvas, context } = createCanvas(nextWidth, nextHeight, colorSpace);
     context.drawImage(current, 0, 0, nextWidth, nextHeight);
+    if (current !== source) release(current);
     current = canvas;
     width = nextWidth;
     height = nextHeight;
+    await yieldToBrowser();
   }
 
   if (width === targetWidth && height === targetHeight && current !== source) return current;
 
   const { canvas, context } = createCanvas(targetWidth, targetHeight, colorSpace);
   context.drawImage(current, 0, 0, targetWidth, targetHeight);
+  if (current !== source) release(current);
+  await yieldToBrowser();
   return canvas;
 }
 
@@ -125,9 +156,11 @@ async function decode(blob) {
  *   variants: { width: number, height: number, blob: Blob }[]
  * }>}
  */
-export async function createVariants(blob) {
+export async function createVariants(blob, { onStep } = {}) {
   const colorSpace = supportsWideColor() ? WIDE_COLOR : STANDARD_COLOR;
+  onStep?.("decoding");
   const bitmap = await decode(blob);
+  onStep?.("resizing");
 
   try {
     const { width, height } = bitmap;
@@ -147,21 +180,27 @@ export async function createVariants(blob) {
       const scale = edge / longEdge;
       const targetWidth = Math.max(1, Math.round(width * scale));
       const targetHeight = Math.max(1, Math.round(height * scale));
-      const canvas = downscale(source, sourceWidth, sourceHeight, targetWidth, targetHeight, colorSpace);
+      const canvas = await downscale(
+        source,
+        sourceWidth,
+        sourceHeight,
+        targetWidth,
+        targetHeight,
+        colorSpace,
+      );
       variants.unshift({ width: canvas.width, height: canvas.height, blob: await encode(canvas) });
+      // The previous (larger) variant has been encoded and used as a source;
+      // its pixels are no longer needed.
+      if (source !== bitmap) release(source);
       source = canvas;
       sourceWidth = canvas.width;
       sourceHeight = canvas.height;
       smallest = canvas;
     }
 
-    return {
-      width,
-      height,
-      colorSpace,
-      placeholder: smallest ? placeholderFromCanvas(smallest) : null,
-      variants,
-    };
+    const placeholder = smallest ? placeholderFromCanvas(smallest) : null;
+    release(smallest);
+    return { width, height, colorSpace, placeholder, variants };
   } finally {
     bitmap.close();
   }

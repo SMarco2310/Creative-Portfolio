@@ -4,6 +4,9 @@ import { requireToken } from "./auth";
 import { variant } from "./schema";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx } from "./_generated/server";
+import { placeBetween, positionBetween } from "./ordering";
+import { toPublicImage } from "./imageViews";
+import { removeImageFromCategories } from "./categories";
 
 const MAX_VARIANTS = 6;
 
@@ -44,24 +47,15 @@ export const listImages = query({
 
     return Promise.all(
       images.map(async (img) => ({
-        _id: img._id,
-        fileName: img.fileName,
-        starred: img.starred,
-        sortOrder: img.sortOrder,
-        uploadedAt: img.uploadedAt,
-        placeholder: img.placeholder ?? null,
-        width: img.width ?? null,
-        height: img.height ?? null,
-        variantColorSpace: img.variantColorSpace ?? null,
-        url: await ctx.storage.getUrl(img.storageId),
-        variants: await Promise.all(
-          (img.variants ?? []).map(async (item) => ({
-            width: item.width,
-            height: item.height,
-            url: await ctx.storage.getUrl(item.storageId),
-          })),
-        ),
-      }))
+        ...(await toPublicImage(ctx, img)),
+        // Used by the admin to show and edit each photo's categories.
+        categoryIds: (
+          await ctx.db
+            .query("imageCategories")
+            .withIndex("by_image", (q) => q.eq("imageId", img._id))
+            .collect()
+        ).map((link) => link.categoryId),
+      })),
     );
   },
 });
@@ -91,16 +85,13 @@ export const saveImage = mutation({
     await requireToken(ctx, token);
     if (image.variants) assertVariants(image.variants);
 
-    // New images go to the front (sortOrder 0), push existing ones down.
-    const all = await ctx.db.query("images").collect();
-    for (const img of all) {
-      await ctx.db.patch(img._id, { sortOrder: img.sortOrder + 1 });
-    }
+    // New images go to the front: one position before the current first.
+    const first = await ctx.db.query("images").withIndex("by_sort_order").order("asc").first();
 
-    await ctx.db.insert("images", {
+    return await ctx.db.insert("images", {
       ...image,
       starred: false,
-      sortOrder: 0,
+      sortOrder: positionBetween(null, first?.sortOrder ?? null) as number,
       uploadedAt: Date.now(),
     });
   },
@@ -115,18 +106,10 @@ export const deleteImage = mutation({
     const image = await ctx.db.get(id);
     if (!image) throw new Error("Image not found");
 
+    // No renumbering needed: gaps in sortOrder are harmless.
+    await removeImageFromCategories(ctx, id);
     await ctx.db.delete(id);
     await deleteFiles(ctx, storageIdsOf(image));
-
-    // Re-normalise sortOrder after deletion.
-    const remaining = await ctx.db
-      .query("images")
-      .withIndex("by_sort_order")
-      .order("asc")
-      .collect();
-    for (let i = 0; i < remaining.length; i++) {
-      await ctx.db.patch(remaining[i]._id, { sortOrder: i });
-    }
   },
 });
 
@@ -143,7 +126,33 @@ export const toggleStar = mutation({
   },
 });
 
-/** Protected: persist a new drag-and-drop order for all images. */
+/**
+ * Protected: move one image between two neighbours (either may be omitted at
+ * the ends of the list). One write in the normal case.
+ */
+export const moveImage = mutation({
+  args: {
+    id: v.id("images"),
+    beforeId: v.optional(v.id("images")),
+    afterId: v.optional(v.id("images")),
+    token: v.string(),
+  },
+  handler: async (ctx, { id, beforeId, afterId, token }) => {
+    await requireToken(ctx, token);
+    const list = await ctx.db.query("images").withIndex("by_sort_order").order("asc").collect();
+    const find = (target?: Id<"images">) =>
+      target ? list.find((img) => img._id === target) ?? null : null;
+    await placeBetween(list, id, find(beforeId), find(afterId), async (target, sortOrder) => {
+      await ctx.db.patch(target, { sortOrder });
+    });
+  },
+});
+
+/**
+ * Protected, DEPRECATED: rewrites every image's position. Kept only so the
+ * currently deployed admin keeps working until this version of the site is
+ * live; the admin now uses moveImage. Remove in a later release.
+ */
 export const reorderImages = mutation({
   args: { orderedIds: v.array(v.id("images")), token: v.string() },
   handler: async (ctx, { orderedIds, token }) => {

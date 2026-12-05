@@ -1,4 +1,4 @@
-import { useEffect, useState, useRef } from 'react';
+import { useEffect, useMemo, useState, useRef } from 'react';
 import { useQuery, useMutation } from 'convex/react';
 import { api } from '../../convex/_generated/api';
 import { useNavigate } from 'react-router-dom';
@@ -9,6 +9,9 @@ import {
   thumbnailUrl,
   uploadBlob,
 } from '../lib/photoUpload';
+import { friendlyError } from '../lib/errors';
+import { CategoryManager } from '../components/admin/CategoryManager';
+import { CategoryPills } from '../components/admin/CategoryPills';
 
 const canDoWideColor = supportsWideColor();
 
@@ -24,8 +27,22 @@ export default function Admin() {
   const saveImage = useMutation(api.images.saveImage);
   const deleteImage = useMutation(api.images.deleteImage);
   const toggleStar = useMutation(api.images.toggleStar);
-  const reorderImages = useMutation(api.images.reorderImages);
+  const moveImage = useMutation(api.images.moveImage);
   const setOptimised = useMutation(api.images.setOptimised);
+  const setImageCategories = useMutation(api.categories.setImageCategories);
+  const moveImageInCategory = useMutation(api.categories.moveImageInCategory);
+  const updateCategory = useMutation(api.categories.updateCategory);
+
+  const categories = useQuery(api.categories.listCategories) ?? [];
+  // '' = all photos (home page order); otherwise a category slug, whose photos
+  // are shown and reordered in that category's own order.
+  const [filterSlug, setFilterSlug] = useState('');
+  const activeCategory = categories.find((category) => category.slug === filterSlug) ?? null;
+  const categoryView = useQuery(
+    api.categories.getCategory,
+    activeCategory ? { slug: activeCategory.slug } : 'skip',
+  );
+  const [uploadCategoryIds, setUploadCategoryIds] = useState([]);
   const getUploadUrl = () => generateUploadUrl({ token });
 
   const [uploading, setUploading] = useState(false);
@@ -33,7 +50,8 @@ export default function Admin() {
   const [previewUrls, setPreviewUrls] = useState([]);
   const [fullscreenImage, setFullscreenImage] = useState(null);
   const [toastMessage, setToastMessage] = useState(null);
-  const [localOrder, setLocalOrder] = useState(null);
+  // Optimistic order after a drag, shown until the server's new order arrives.
+  const [pendingOrder, setPendingOrder] = useState(null);
   const [optimising, setOptimising] = useState(false);
   // Persistent status while a long batch runs (toasts disappear after 4s).
   const [progress, setProgress] = useState(null);
@@ -48,11 +66,17 @@ export default function Admin() {
     }
   }, [isAuthenticated, navigate]);
 
-  useEffect(() => {
-    if (images.length > 0) {
-      setLocalOrder([...images].sort((a, b) => a.sortOrder - b.sortOrder));
-    }
-  }, [images]);
+  const imagesById = useMemo(() => new Map(images.map((img) => [img._id, img])), [images]);
+
+  // The list the grid shows: everything in home-page order, or one category
+  // in its own order (rows come from listImages so they carry categoryIds).
+  const serverOrder = useMemo(() => {
+    if (!activeCategory) return [...images].sort((a, b) => a.sortOrder - b.sortOrder);
+    return (categoryView?.images ?? []).map((row) => imagesById.get(row._id)).filter(Boolean);
+  }, [activeCategory, categoryView, images, imagesById]);
+
+  // Drop the optimistic order once fresh data arrives or the view changes.
+  useEffect(() => setPendingOrder(null), [serverOrder]);
 
   const showToast = (message) => {
     setToastMessage(message);
@@ -63,19 +87,41 @@ export default function Admin() {
   const dragEnter = (e, position) => { dragOverItem.current = position; };
 
   const drop = async () => {
-    if (dragItem.current === null || dragOverItem.current === null) return;
-    const copy = [...(localOrder ?? images)];
-    const dragged = copy[dragItem.current];
-    copy.splice(dragItem.current, 1);
-    copy.splice(dragOverItem.current, 0, dragged);
+    if (dragItem.current == null || dragOverItem.current == null) return;
+    const from = dragItem.current;
+    const to = dragOverItem.current;
     dragItem.current = null;
     dragOverItem.current = null;
-    setLocalOrder(copy);
+    if (from === to) return;
+
+    const copy = [...displayImages];
+    const [dragged] = copy.splice(from, 1);
+    copy.splice(to, 0, dragged);
+    setPendingOrder(copy);
+    const before = copy[to - 1];
+    const after = copy[to + 1];
     try {
-      await reorderImages({ orderedIds: copy.map((img) => img._id), token });
-      showToast('Order saved!');
+      // Only the moved photo is saved, positioned between its new neighbours.
+      if (activeCategory) {
+        await moveImageInCategory({
+          categoryId: activeCategory._id,
+          imageId: dragged._id,
+          ...(before ? { beforeImageId: before._id } : {}),
+          ...(after ? { afterImageId: after._id } : {}),
+          token,
+        });
+      } else {
+        await moveImage({
+          id: dragged._id,
+          ...(before ? { beforeId: before._id } : {}),
+          ...(after ? { afterId: after._id } : {}),
+          token,
+        });
+      }
+      showToast(activeCategory ? `Order saved in ${activeCategory.name}.` : 'Order saved!');
     } catch (err) {
-      showToast('Failed to save order.');
+      setPendingOrder(null);
+      showToast('Failed to save order: ' + friendlyError(err));
     }
   };
 
@@ -97,7 +143,10 @@ export default function Admin() {
       try {
         const optimised = await optimiseAndUploadVariants(file, getUploadUrl);
         const storageId = await uploadBlob(getUploadUrl, file);
-        await saveImage({ storageId, fileName: file.name, ...optimised, token });
+        const imageId = await saveImage({ storageId, fileName: file.name, ...optimised, token });
+        if (uploadCategoryIds.length) {
+          await setImageCategories({ imageId, categoryIds: uploadCategoryIds, token });
+        }
       } catch (error) {
         failures.push(`${file.name}: ${error.message}`);
       }
@@ -106,6 +155,7 @@ export default function Admin() {
     setUploading(false);
     setSelectedFiles([]);
     setPreviewUrls([]);
+    setUploadCategoryIds([]);
     if (failures.length) {
       alert(`${failures.length} of ${selectedFiles.length} could not be uploaded:\n\n${failures.join('\n')}`);
     } else {
@@ -140,7 +190,20 @@ export default function Admin() {
     }
   };
 
-  const cancelUpload = () => { setSelectedFiles([]); setPreviewUrls([]); };
+  const cancelUpload = () => { setSelectedFiles([]); setPreviewUrls([]); setUploadCategoryIds([]); };
+
+  const handleSetCategories = async (img, categoryIds) => {
+    try { await setImageCategories({ imageId: img._id, categoryIds, token }); }
+    catch (error) { showToast('Failed to update categories: ' + friendlyError(error)); }
+  };
+
+  const handleSetCover = async (img) => {
+    const isCover = activeCategory.coverImageId === img._id;
+    try {
+      await updateCategory({ id: activeCategory._id, coverImageId: isCover ? null : img._id, token });
+      showToast(isCover ? 'Cover reset to the first photo.' : `Cover set for ${activeCategory.name}.`);
+    } catch (error) { showToast('Failed to set cover: ' + friendlyError(error)); }
+  };
 
   const handleDelete = async (id) => {
     try { await deleteImage({ id, token }); }
@@ -161,7 +224,7 @@ export default function Admin() {
     navigate('/login');
   };
 
-  const displayImages = localOrder ?? [...images].sort((a, b) => a.sortOrder - b.sortOrder);
+  const displayImages = pendingOrder ?? serverOrder;
 
   // Show nothing while session check is in-flight
   if (isAuthenticated === undefined || isAuthenticated === false) return null;
@@ -187,6 +250,17 @@ export default function Admin() {
                 <img key={i} src={url} alt="preview" style={{ ...styles.previewImage, cursor: 'pointer' }} onClick={() => setFullscreenImage(url)} />
               ))}
             </div>
+            {categories.length > 0 && (
+              <div style={styles.uploadCategories}>
+                <span style={styles.label}>Add these photos to:</span>
+                <CategoryPills
+                  categories={categories}
+                  selectedIds={uploadCategoryIds}
+                  onChange={setUploadCategoryIds}
+                  disabled={uploading}
+                />
+              </div>
+            )}
             <div style={styles.previewActions}>
               <button onClick={uploadAll} disabled={uploading || optimising} style={styles.uploadBtn}>
                 {uploading ? (
@@ -221,6 +295,36 @@ export default function Admin() {
         </section>
       )}
 
+      <CategoryManager categories={categories} token={token} notify={showToast} />
+
+      <div style={styles.filterRow}>
+        <label style={styles.label} htmlFor="admin-filter">Showing:</label>
+        <select
+          id="admin-filter"
+          value={filterSlug}
+          onChange={(e) => setFilterSlug(e.target.value)}
+          style={styles.select}
+        >
+          <option value="">All photos ({images.length}), home page order</option>
+          {categories.map((category) => (
+            <option key={category._id} value={category.slug}>
+              {category.name} ({category.count})
+            </option>
+          ))}
+        </select>
+        <span style={styles.hintText}>
+          {activeCategory
+            ? `Drag to reorder within ${activeCategory.name}. This doesn't change the home page.`
+            : 'Drag to reorder the home page. Starred photos always come first.'}
+        </span>
+      </div>
+
+      {activeCategory && categoryView !== undefined && displayImages.length === 0 && (
+        <p style={styles.hintText}>
+          No photos in {activeCategory.name} yet. Switch to "All photos" and tick {activeCategory.name} on the photos you want here.
+        </p>
+      )}
+
       <div style={styles.gallery}>
         {displayImages.map((img, index) => (
           <div key={img._id} style={{ ...styles.card, cursor: 'grab' }}
@@ -236,6 +340,21 @@ export default function Admin() {
                 {img.starred ? '★ Starred' : '☆ Star'}
               </button>
               <button onClick={() => handleDelete(img._id)} style={{ ...styles.actionBtn, background: '#1a1a1a', color: '#fff' }}>Delete</button>
+            </div>
+            {activeCategory && (
+              <button
+                onClick={() => handleSetCover(img)}
+                style={{ ...styles.actionBtn, width: '100%', marginTop: '0.5rem', flex: 'none' }}
+              >
+                {activeCategory.coverImageId === img._id ? '✓ Cover (click to reset)' : 'Set as cover'}
+              </button>
+            )}
+            <div style={styles.cardCategories}>
+              <CategoryPills
+                categories={categories}
+                selectedIds={img.categoryIds ?? []}
+                onChange={(ids) => handleSetCategories(img, ids)}
+              />
             </div>
           </div>
         ))}
@@ -272,5 +391,11 @@ const styles = {
   lightbox: { position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(26, 26, 26, 0.95)', display: 'flex', justifyContent: 'center', alignItems: 'center', zIndex: 1000, cursor: 'pointer' },
   lightboxImg: { maxWidth: '90%', maxHeight: '90%', objectFit: 'contain' },
   notice: { margin: '0 0 1.5rem', padding: '1rem', border: '1px solid #d9c9a8', background: '#fbf4e4', color: '#5a4a2a', lineHeight: 1.5, maxWidth: '60rem' },
+  label: { fontSize: '0.85rem', color: '#1a1a1a' },
+  hintText: { fontSize: '0.8rem', color: '#7a766f' },
+  select: { padding: '0.5rem', fontFamily: 'inherit', border: '1px solid #cfc9be', background: '#fff' },
+  filterRow: { display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap', marginBottom: '1.25rem' },
+  uploadCategories: { display: 'grid', gap: '0.5rem', marginBottom: '1.5rem' },
+  cardCategories: { width: '100%', marginTop: '0.6rem' },
   toast: { position: 'fixed', bottom: '2rem', left: '50%', transform: 'translateX(-50%)', backgroundColor: '#1a1a1a', color: '#fff', padding: '1rem 2rem', borderRadius: '4px', boxShadow: '0 4px 12px rgba(0,0,0,0.15)', zIndex: 2000 },
 };

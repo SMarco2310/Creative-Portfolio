@@ -9,13 +9,46 @@ import { useProgressiveList } from "./hooks/useProgressiveList";
 import { useInfiniteScroll } from "./hooks/useInfiniteScroll";
 import { GALLERY_SIZES, lightboxSizes, toDisplayImage } from "./lib/responsiveImage";
 
+const CARD_SHAPES = ["card-square", "card-tall", "card-vertical", "card-landscape", "card-portrait"];
+const SKELETON_COUNT = 6;
+
+/**
+ * Lays items out in one column (<=1024px) or two balanced columns.
+ * Shared by real photo cards and loading skeletons so both line up exactly.
+ */
+function MasonryGallery({ items, isSingleColumn, renderItem, busy = false }) {
+  const columns = isSingleColumn
+    ? [items]
+    : [items.filter((_, index) => index % 2 === 0), items.filter((_, index) => index % 2 === 1)];
+
+  return (
+    <section className="portfolio-masonry" aria-busy={busy || undefined}>
+      {columns.map((column, index) => (
+        <div
+          className="masonry-column"
+          key={index}
+          style={isSingleColumn ? { width: "100%" } : undefined}
+        >
+          {column.map(renderItem)}
+        </div>
+      ))}
+    </section>
+  );
+}
+
+function SkeletonCard({ className }) {
+  return <div className={`frame image-card is-loading ${className}`} aria-hidden="true" />;
+}
+
 function ImageCard({ image, className, onOpen }) {
-  const [isLoaded, setIsLoaded] = useState(false);
+  // "loading" -> shimmer over the placeholder colour; "loaded" -> photo fades
+  // in; "error" -> shimmer stops so a broken photo doesn't look forever busy.
+  const [status, setStatus] = useState("loading");
 
   return (
     <button
       type="button"
-      className={`frame image-card ${className} ${isLoaded ? "is-loaded" : ""}`}
+      className={`frame image-card ${className} is-${status}`}
       onClick={() => onOpen(image)}
       onContextMenu={(e) => e.preventDefault()}
       aria-label={`Open ${image.alt}`}
@@ -31,7 +64,8 @@ function ImageCard({ image, className, onOpen }) {
         loading={image.priority ? "eager" : "lazy"}
         fetchPriority={image.priority ? "high" : "auto"}
         decoding="async"
-        onLoad={() => setIsLoaded(true)}
+        onLoad={() => setStatus("loaded")}
+        onError={() => setStatus("error")}
         style={{ 
           objectPosition: image.position ?? "50% 50%",
           userSelect: 'none', 
@@ -107,15 +141,16 @@ function ShareIcon() {
 
 function HomePage({ onOpen }) {
   const [isSingleColumn, setIsSingleColumn] = useState(window.innerWidth <= 1024);
-  const rawImages = useQuery(api.images.listImages) ?? [];
+  const queryResult = useQuery(api.images.listImages);
+  // undefined = the list hasn't arrived yet (show skeletons), [] = no photos.
+  const isLoadingList = queryResult === undefined;
+  const rawImages = queryResult ?? [];
 
   useEffect(() => {
     const handleResize = () => setIsSingleColumn(window.innerWidth <= 1024);
     window.addEventListener('resize', handleResize);
     return () => window.removeEventListener('resize', handleResize);
   }, []);
-
-  const classes = ["card-square", "card-tall", "card-vertical", "card-landscape", "card-portrait"];
 
   // Starred images appear first, then the rest in their saved sortOrder.
   const sorted = [...rawImages].sort((a, b) => {
@@ -128,7 +163,7 @@ function HomePage({ onOpen }) {
     ...toDisplayImage(img),
     alt: img.fileName,
     position: "50% 50%",
-    className: classes[i % classes.length],
+    className: CARD_SHAPES[i % CARD_SHAPES.length],
     placeholder: img.placeholder ?? DEFAULT_PLACEHOLDER,
     priority: i < 2,
   })).filter((img) => img.src !== null);
@@ -143,48 +178,26 @@ function HomePage({ onOpen }) {
     enabled: hasMore,
     watch: visibleImages.length,
   });
-  const leftColumnImages = visibleImages.filter((_, index) => index % 2 === 0);
-  const rightColumnImages = visibleImages.filter((_, index) => index % 2 === 1);
+  const skeletons = CARD_SHAPES.concat(CARD_SHAPES).slice(0, SKELETON_COUNT);
 
   return (
     <main className="layout" id="work">
-      <section className="portfolio-masonry">
-        {isSingleColumn ? (
-          <div className="masonry-column" style={{ width: '100%' }}>
-            {visibleImages.map((image) => (
-              <ImageCard
-                key={image.src}
-                image={image}
-                className={image.className}
-                onOpen={onOpen}
-              />
-            ))}
-          </div>
-        ) : (
-          <>
-            <div className="masonry-column">
-              {leftColumnImages.map((image) => (
-                <ImageCard
-                  key={image.src}
-                  image={image}
-                  className={image.className}
-                  onOpen={onOpen}
-                />
-              ))}
-            </div>
-            <div className="masonry-column">
-              {rightColumnImages.map((image) => (
-                <ImageCard
-                  key={image.src}
-                  image={image}
-                  className={image.className}
-                  onOpen={onOpen}
-                />
-              ))}
-            </div>
-          </>
-        )}
-      </section>
+      {isLoadingList ? (
+        <MasonryGallery
+          busy
+          items={skeletons}
+          isSingleColumn={isSingleColumn}
+          renderItem={(shape, index) => <SkeletonCard key={index} className={shape} />}
+        />
+      ) : (
+        <MasonryGallery
+          items={visibleImages}
+          isSingleColumn={isSingleColumn}
+          renderItem={(image) => (
+            <ImageCard key={image.src} image={image} className={image.className} onOpen={onOpen} />
+          )}
+        />
+      )}
 
       {hasMore ? (
         <div className="load-more-wrap" ref={loadMoreRef}>

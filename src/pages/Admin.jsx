@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useState, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useState, useRef } from 'react';
 import { useQuery, useMutation } from 'convex/react';
 import { api } from '../../convex/_generated/api';
 import { useNavigate } from 'react-router-dom';
 import { supportsWideColor } from '../lib/imageVariants';
 import {
+  downloadOriginal,
   needsOptimising,
   optimiseAndUploadVariants,
   thumbnailUrl,
@@ -12,8 +13,24 @@ import {
 import { friendlyError } from '../lib/errors';
 import { CategoryManager } from '../components/admin/CategoryManager';
 import { CategoryPills } from '../components/admin/CategoryPills';
+import { useOptimiseQueue } from '../components/admin/useOptimiseQueue';
 
 const canDoWideColor = supportsWideColor();
+
+/** Short badge for a photo's optimisation state, or null when it's done. */
+function optimisationLabel(img) {
+  if (!img.variants?.length) return 'Not optimised';
+  if (canDoWideColor && img.variantColorSpace !== 'display-p3') return 'Standard colour';
+  return null;
+}
+
+function describeStatus(status) {
+  if (!status) return null;
+  if (status.state === 'queued') return 'Waiting…';
+  if (status.state === 'working') return `Working: ${status.step}…`;
+  if (status.state === 'done') return `✓ Optimised (${status.seconds}s)`;
+  return `✗ ${status.error}`;
+}
 
 export default function Admin() {
   const navigate = useNavigate();
@@ -52,7 +69,8 @@ export default function Admin() {
   const [toastMessage, setToastMessage] = useState(null);
   // Optimistic order after a drag, shown until the server's new order arrives.
   const [pendingOrder, setPendingOrder] = useState(null);
-  const [optimising, setOptimising] = useState(false);
+  // Photos ticked for optimisation (ids).
+  const [optimiseSelection, setOptimiseSelection] = useState(() => new Set());
   // Persistent status while a long batch runs (toasts disappear after 4s).
   const [progress, setProgress] = useState(null);
 
@@ -165,28 +183,59 @@ export default function Admin() {
 
   const toOptimise = images.filter((img) => needsOptimising(img, canDoWideColor));
 
-  // Creates web-sized versions for photos uploaded before optimisation existed
-  // (and redoes Firefox-made ones in wide colour when run from Chrome).
-  const optimiseExisting = async () => {
-    setOptimising(true);
-    const failures = [];
-    for (const [index, img] of toOptimise.entries()) {
-      setProgress(`Optimising ${index + 1} of ${toOptimise.length}: ${img.fileName}`);
-      try {
-        const response = await fetch(img.url);
-        if (!response.ok) throw new Error(`Could not download original (${response.status})`);
-        const optimised = await optimiseAndUploadVariants(await response.blob(), getUploadUrl);
-        await setOptimised({ id: img._id, ...optimised, token });
-      } catch (error) {
-        failures.push(`${img.fileName}: ${error.message}`);
-      }
-    }
-    setProgress(null);
-    setOptimising(false);
-    if (failures.length) {
-      alert(`${failures.length} photo(s) could not be optimised:\n\n${failures.join('\n')}`);
+  // Optimise one existing photo: download its original, make web versions,
+  // save them. Each step is reported so a failure says exactly where it broke.
+  const optimiseOne = useCallback(
+    async (img, report) => {
+      report('downloading the original');
+      const original = await downloadOriginal(img.url);
+      const optimised = await optimiseAndUploadVariants(
+        original,
+        () => generateUploadUrl({ token }),
+        { onStep: report },
+      );
+      report('saving');
+      await setOptimised({ id: img._id, ...optimised, token });
+    },
+    [generateUploadUrl, setOptimised, token],
+  );
+  const queue = useOptimiseQueue(optimiseOne);
+  const optimising = queue.running;
+
+  const toggleOptimiseSelection = (id) => {
+    setOptimiseSelection((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  // Runs the ticked photos in the order they appear in the grid.
+  const optimiseSelected = async () => {
+    const items = displayImages.filter((img) => optimiseSelection.has(img._id));
+    const hidden = images.filter(
+      (img) => optimiseSelection.has(img._id) && !items.some((shown) => shown._id === img._id),
+    );
+    const summary = await queue.run([...items, ...hidden]);
+
+    // Keep failed and skipped photos ticked so "Optimise selected" retries them.
+    setOptimiseSelection((current) => {
+      const next = new Set(current);
+      for (const img of summary.done) next.delete(img._id);
+      return next;
+    });
+
+    const parts = [`${summary.done.length} optimised`];
+    if (summary.failed.length) parts.push(`${summary.failed.length} failed`);
+    if (summary.skipped.length) parts.push(`${summary.skipped.length} skipped (stopped)`);
+    if (summary.failed.length) {
+      alert(
+        `${parts.join(', ')}.\n\nFailed photos stay selected; their cards show why.\n\n` +
+          summary.failed.map(({ item, error }) => `${item.fileName}: ${error}`).join('\n'),
+      );
     } else {
-      showToast('All photos optimised.');
+      showToast(parts.join(', ') + '.');
     }
   };
 
@@ -287,11 +336,44 @@ export default function Admin() {
         </p>
       )}
 
-      {toOptimise.length > 0 && (
-        <section style={styles.uploadSection}>
-          <button onClick={optimiseExisting} disabled={optimising || uploading} style={styles.cancelBtn}>
-            {optimising ? 'Optimising...' : `Optimise photos (${toOptimise.length})`}
-          </button>
+      {(toOptimise.length > 0 || optimiseSelection.size > 0 || optimising) && (
+        <section style={styles.optimisePanel} aria-label="Optimise photos">
+          <p style={styles.optimiseText}>
+            {toOptimise.length > 0
+              ? `${toOptimise.length} photo${toOptimise.length === 1 ? '' : 's'} not optimised yet. `
+              : ''}
+            Tick photos below, then optimise them. Photos are processed one at a time; large ones
+            can take a minute each.
+          </p>
+          <div style={styles.optimiseActions}>
+            <button
+              onClick={() => setOptimiseSelection(new Set(toOptimise.map((img) => img._id)))}
+              disabled={optimising || toOptimise.length === 0}
+              style={styles.cancelBtn}
+            >
+              Select all not optimised ({toOptimise.length})
+            </button>
+            <button
+              onClick={() => setOptimiseSelection(new Set())}
+              disabled={optimising || optimiseSelection.size === 0}
+              style={styles.cancelBtn}
+            >
+              Clear selection
+            </button>
+            {optimising ? (
+              <button onClick={queue.stop} style={styles.uploadBtn}>
+                Stop after current photo
+              </button>
+            ) : (
+              <button
+                onClick={optimiseSelected}
+                disabled={uploading || optimiseSelection.size === 0}
+                style={{ ...styles.uploadBtn, ...(optimiseSelection.size === 0 ? styles.disabledBtn : null) }}
+              >
+                Optimise selected ({optimiseSelection.size})
+              </button>
+            )}
+          </div>
         </section>
       )}
 
@@ -334,7 +416,30 @@ export default function Admin() {
             onDragEnd={drop}
             onDragOver={(e) => e.preventDefault()}
           >
+            <div style={styles.optimiseRow}>
+              <label style={styles.checkLabel}>
+                <input
+                  type="checkbox"
+                  checked={optimiseSelection.has(img._id)}
+                  disabled={optimising}
+                  onChange={() => toggleOptimiseSelection(img._id)}
+                />
+                Optimise
+              </label>
+              {optimisationLabel(img) && <span style={styles.badge}>{optimisationLabel(img)}</span>}
+            </div>
             <img src={thumbnailUrl(img)} alt={img.fileName} loading="lazy" style={{ ...styles.image, cursor: 'pointer' }} onClick={() => setFullscreenImage(img.variants?.at(-1)?.url ?? img.url)} />
+            {queue.statuses[img._id] && (
+              <p
+                role="status"
+                style={{
+                  ...styles.cardStatus,
+                  color: queue.statuses[img._id].state === 'failed' ? '#9b2c1f' : '#5d5850',
+                }}
+              >
+                {describeStatus(queue.statuses[img._id])}
+              </p>
+            )}
             <div style={styles.cardActions}>
               <button onClick={() => handleToggleStar(img)} style={{ ...styles.actionBtn, background: img.starred ? '#1a1a1a' : 'transparent', color: img.starred ? '#fff' : '#1a1a1a' }}>
                 {img.starred ? '★ Starred' : '☆ Star'}
@@ -397,5 +502,13 @@ const styles = {
   filterRow: { display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap', marginBottom: '1.25rem' },
   uploadCategories: { display: 'grid', gap: '0.5rem', marginBottom: '1.5rem' },
   cardCategories: { width: '100%', marginTop: '0.6rem' },
+  optimisePanel: { marginBottom: '2rem', padding: '1rem 1.25rem', border: '1px solid #ddd', background: '#fff', maxWidth: '60rem' },
+  optimiseText: { margin: '0 0 0.75rem', fontSize: '0.85rem', color: '#5d5850', lineHeight: 1.5 },
+  optimiseActions: { display: 'flex', gap: '0.5rem', flexWrap: 'wrap' },
+  disabledBtn: { opacity: 0.4, cursor: 'default' },
+  optimiseRow: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%', marginBottom: '0.5rem', gap: '0.5rem' },
+  checkLabel: { display: 'flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.78rem', cursor: 'pointer' },
+  badge: { fontSize: '0.68rem', padding: '0.15rem 0.45rem', background: '#fbf4e4', border: '1px solid #e3d3ad', color: '#6a5526' },
+  cardStatus: { margin: '-0.5rem 0 0.75rem', width: '100%', fontSize: '0.75rem', lineHeight: 1.4, wordBreak: 'break-word' },
   toast: { position: 'fixed', bottom: '2rem', left: '50%', transform: 'translateX(-50%)', backgroundColor: '#1a1a1a', color: '#fff', padding: '1rem 2rem', borderRadius: '4px', boxShadow: '0 4px 12px rgba(0,0,0,0.15)', zIndex: 2000 },
 };

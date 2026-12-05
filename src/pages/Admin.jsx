@@ -24,7 +24,7 @@ export default function Admin() {
   const saveImage = useMutation(api.images.saveImage);
   const deleteImage = useMutation(api.images.deleteImage);
   const toggleStar = useMutation(api.images.toggleStar);
-  const reorderImages = useMutation(api.images.reorderImages);
+  const moveImage = useMutation(api.images.moveImage);
   const setOptimised = useMutation(api.images.setOptimised);
   const getUploadUrl = () => generateUploadUrl({ token });
 
@@ -63,16 +63,25 @@ export default function Admin() {
   const dragEnter = (e, position) => { dragOverItem.current = position; };
 
   const drop = async () => {
-    if (dragItem.current === null || dragOverItem.current === null) return;
-    const copy = [...(localOrder ?? images)];
-    const dragged = copy[dragItem.current];
-    copy.splice(dragItem.current, 1);
-    copy.splice(dragOverItem.current, 0, dragged);
+    if (dragItem.current == null || dragOverItem.current == null) return;
+    const from = dragItem.current;
+    const to = dragOverItem.current;
     dragItem.current = null;
     dragOverItem.current = null;
+    if (from === to) return;
+
+    const copy = [...(localOrder ?? images)];
+    const [dragged] = copy.splice(from, 1);
+    copy.splice(to, 0, dragged);
     setLocalOrder(copy);
     try {
-      await reorderImages({ orderedIds: copy.map((img) => img._id), token });
+      // Only the moved photo is saved, positioned between its new neighbours.
+      await moveImage({
+        id: dragged._id,
+        ...(copy[to - 1] ? { beforeId: copy[to - 1]._id } : {}),
+        ...(copy[to + 1] ? { afterId: copy[to + 1]._id } : {}),
+        token,
+      });
       showToast('Order saved!');
     } catch (err) {
       showToast('Failed to save order.');

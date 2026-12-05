@@ -424,7 +424,7 @@ export function PortfolioApp() {
                   contact
                 </NavLink>
                 <a 
-                  href="https://paystack.com/pay/your_payment_link_here" 
+                  href="https://paystack.com/pay/support-ammes-art" 
                   target="_blank" 
                   rel="noreferrer" 
                   className="menu-link"

@@ -23,3 +23,33 @@ export function positionBetween(before: number | null, after: number | null): nu
 export function evenlySpaced(count: number): number[] {
   return Array.from({ length: count }, (_, index) => index * GAP);
 }
+
+export type Ordered<I> = { _id: I; sortOrder: number };
+
+/**
+ * Place `id` between two neighbours in an ordered list. One write normally;
+ * renumbers the list when the neighbours are too close (see top of file).
+ * `setOrder` performs the write, so this works for any table, type-checked.
+ */
+export async function placeBetween<I>(
+  list: Ordered<I>[],
+  id: I,
+  before: Ordered<I> | null,
+  after: Ordered<I> | null,
+  setOrder: (id: I, sortOrder: number) => Promise<void>,
+) {
+  const position = positionBetween(before?.sortOrder ?? null, after?.sortOrder ?? null);
+  if (position !== null) {
+    await setOrder(id, position);
+    return;
+  }
+  const others = list.filter((item) => item._id !== id);
+  const target = list.find((item) => item._id === id);
+  if (!target) throw new Error("Item not found in list");
+  const insertAt = before ? others.findIndex((item) => item._id === before._id) + 1 : 0;
+  others.splice(insertAt, 0, target);
+  const positions = evenlySpaced(others.length);
+  for (const [index, item] of others.entries()) {
+    await setOrder(item._id, positions[index]);
+  }
+}

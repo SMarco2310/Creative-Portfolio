@@ -703,8 +703,12 @@ img {
 }
 
 @media (max-width: 820px) {
+  /* Solid on phones so page content scrolling underneath never shows
+     through behind the menu button and logo. */
   .page-header {
     padding-bottom: 0.65rem;
+    background: var(--bg);
+    pointer-events: auto;
   }
 
   .topbar {
@@ -749,9 +753,11 @@ img {
     grid-template-columns: 1fr;
   }
 
+  /* Keep a margin around photos on small screens, matching the header's
+     0.8rem so photo edges line up with the logo and menu button. */
   .layout {
-    padding-left: 0;
-    padding-right: 0;
+    padding-left: 0.8rem;
+    padding-right: 0.8rem;
   }
 }
 
@@ -775,10 +781,6 @@ img {
     padding-right: 0.8rem;
   }
 
-  .footer {
-    padding-left: 0.8rem;
-    padding-right: 0.8rem;
-  }
 
   .load-more-wrap {
     padding-top: 1rem;

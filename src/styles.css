@@ -422,58 +422,112 @@ img {
   color: var(--text);
 }
 
-.category-grid {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 1.6rem 0.8rem;
-}
+/* ---------- /categories: index strip + one section per category ---------- */
 
-.category-card {
-  display: grid;
-  /* Cards in a row share its height; keep content at the top so captions
-     line up whether or not a card has a description. */
-  align-content: start;
-  gap: 0.55rem;
-  color: var(--text);
-}
-
-.category-cover {
+.category-photo {
+  display: block;
   aspect-ratio: 4 / 5;
-  cursor: pointer;
 }
 
-.category-cover img {
+.category-photo img {
+  display: block;
   transition:
     opacity 220ms ease,
     transform 600ms ease;
 }
 
-.category-card:hover .category-cover img {
-  transform: scale(1.015);
+.category-index {
+  display: grid;
+  /* Always sized as six across, so it stays a compact index (not another
+     gallery) whether there are 2 categories or 12; more wrap onto a new row. */
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 1.4rem 0.8rem;
+  margin-bottom: 3.5rem;
 }
 
-.category-card-text {
-  display: flex;
-  justify-content: space-between;
-  align-items: baseline;
-  gap: 1rem;
+.category-index-item {
+  display: grid;
+  align-content: start;
+  gap: 0.5rem;
+  color: var(--text);
 }
 
-.category-card-name {
-  font-size: 0.78rem;
+.category-index-name {
+  font-size: 0.72rem;
   letter-spacing: 0.12em;
   text-transform: lowercase;
 }
 
-.category-card-count,
-.category-card-description {
+.category-index-item:hover .category-photo img,
+.category-preview-item:hover .category-photo img {
+  transform: scale(1.015);
+}
+
+.category-section {
+  margin-bottom: 3.5rem;
+  /* Land below the fixed header when jumped to. */
+  scroll-margin-top: 5.5rem;
+}
+
+.category-section-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.35rem 1rem;
+  margin-bottom: 1rem;
+  padding-top: 0.9rem;
+  border-top: 1px solid var(--line);
+}
+
+.category-section-header h2 {
+  margin: 0;
+  font-size: 0.95rem;
+  font-weight: 400;
+  letter-spacing: 0.14em;
+  text-transform: lowercase;
+}
+
+.category-section-count {
   color: var(--muted);
   font-size: 0.66rem;
   letter-spacing: 0.04em;
 }
 
-.category-card-description {
+.category-section-description {
+  flex-basis: 100%;
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.72rem;
   line-height: 1.5;
+}
+
+.category-preview {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.8rem;
+}
+
+.category-preview-item {
+  display: block;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: zoom-in;
+}
+
+.category-view-more {
+  display: inline-block;
+  margin-top: 1.1rem;
+  padding-bottom: 0.15rem;
+  border-bottom: 1px solid currentColor;
+  color: var(--text);
+  font-size: 0.68rem;
+  letter-spacing: 0.1em;
+  text-transform: lowercase;
+}
+
+.category-view-more:hover {
+  color: var(--muted);
 }
 
 .gallery-empty {
@@ -484,19 +538,54 @@ img {
 }
 
 @media (max-width: 1024px) {
-  .category-grid {
-    grid-template-columns: repeat(2, 1fr);
+  .category-index {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
   }
 }
 
+/* Phones: the strip and each preview become swipeable rows, so the page
+   stays short however many categories there are. */
 @media (max-width: 640px) {
-  .category-grid {
-    grid-template-columns: 1fr;
+  .category-index,
+  .category-preview {
+    display: flex;
+    overflow-x: auto;
+    scroll-snap-type: x mandatory;
+    scrollbar-width: none;
+    /* Let rows run to the screen edge while the first item stays aligned. */
+    margin-left: -0.8rem;
+    margin-right: -0.8rem;
+    padding: 0 0.8rem;
+    scroll-padding: 0 0.8rem;
+  }
+
+  .category-index::-webkit-scrollbar,
+  .category-preview::-webkit-scrollbar {
+    display: none;
+  }
+
+  .category-index-item {
+    flex: 0 0 40%;
+    scroll-snap-align: start;
+  }
+
+  .category-preview-item {
+    flex: 0 0 72%;
+    scroll-snap-align: start;
+  }
+
+  .category-index {
+    margin-bottom: 2.5rem;
+  }
+
+  .category-section {
+    margin-bottom: 2.5rem;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .category-card:hover .category-cover img {
+  .category-index-item:hover .category-photo img,
+  .category-preview-item:hover .category-photo img {
     transform: none;
   }
 }

@@ -109,6 +109,59 @@ export const listCategories = query({
   },
 });
 
+const PREVIEW_DEFAULT = 6;
+const PREVIEW_MAX = 12;
+
+/**
+ * Public: everything the /categories page needs in ONE request: each
+ * category that has photos, with its cover, its photo count and a preview of
+ * its first `perCategory` photos (in that category's order, so the admin
+ * picks the preview by dragging favourites to the top).
+ *
+ * One query instead of one per category: the page costs the same number of
+ * round trips with 3 categories or 30, and the payload stays bounded because
+ * each preview is capped.
+ */
+export const listCategorySections = query({
+  args: { perCategory: v.optional(v.number()) },
+  handler: async (ctx, { perCategory }) => {
+    const limit = Number.isFinite(perCategory)
+      ? Math.min(Math.max(Math.floor(perCategory as number), 1), PREVIEW_MAX)
+      : PREVIEW_DEFAULT;
+
+    const categories = await ctx.db
+      .query("categories")
+      .withIndex("by_sort_order")
+      .order("asc")
+      .collect();
+
+    const sections = await Promise.all(
+      categories.map(async (category) => {
+        const links = await linksOf(ctx, category._id).order("asc").collect();
+        if (links.length === 0) return null; // empty categories stay hidden
+
+        const preview = (
+          await Promise.all(links.slice(0, limit).map((link) => ctx.db.get(link.imageId)))
+        ).filter((img): img is Doc<"images"> => img !== null);
+        const chosen = category.coverImageId ? await ctx.db.get(category.coverImageId) : null;
+        const cover = chosen ?? preview[0] ?? null;
+
+        return {
+          _id: category._id,
+          name: category.name,
+          slug: category.slug,
+          description: category.description ?? null,
+          count: links.length,
+          cover: cover ? await toPublicImage(ctx, cover) : null,
+          photos: await Promise.all(preview.map((img) => toPublicImage(ctx, img))),
+        };
+      }),
+    );
+
+    return sections.filter((section) => section !== null);
+  },
+});
+
 /** Public: one category and its photos in order. null if the slug is unknown. */
 export const getCategory = query({
   args: { slug: v.string() },

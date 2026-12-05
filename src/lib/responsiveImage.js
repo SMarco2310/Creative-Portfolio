@@ -46,6 +46,3 @@ export function toDisplayImage(row) {
     originalUrl: row.url,
   };
 }
-
-/** Category covers: 1 column on phones, 2 on tablets, 3 on desktop (.category-grid). */
-export const CATEGORY_COVER_SIZES = "(max-width: 640px) 100vw, (max-width: 1024px) 50vw, 33vw";

@@ -270,7 +270,7 @@ export function PortfolioApp() {
           {route.page === "contact" ? (
             <ContactPage />
           ) : route.page === "categories" ? (
-            <CategoriesPage />
+            <CategoriesPage onOpen={setActiveImage} />
           ) : route.page === "category" ? (
             <CategoryPage key={route.slug} slug={route.slug} onOpen={setActiveImage} />
           ) : (

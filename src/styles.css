@@ -831,3 +831,19 @@ img {
     color: #111111;
   }
 }
+
+/* ---------- page error (shown instead of a blank screen) ---------- */
+.page-error-retry {
+  margin-right: 1.25rem;
+  padding: 0.55rem 1.1rem;
+  background: #1a1a1a;
+  color: #fff;
+  border: 1px solid #1a1a1a;
+  font: inherit;
+  cursor: pointer;
+}
+
+.page-error-retry:hover {
+  background: transparent;
+  color: #1a1a1a;
+}

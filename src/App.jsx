@@ -9,6 +9,7 @@ import { NavLink } from "./components/NavLink";
 import { Footer } from "./components/Footer";
 import { PhotoGallery } from "./components/Gallery";
 import { CategoriesPage, CategoryPage } from "./pages/Categories";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 
 function MenuToggleIcon({ open = false }) {
   return (
@@ -59,6 +60,27 @@ function HomePage({ onOpen }) {
 }
 
 /** Which page a path shows. Unknown paths fall back to the home page. */
+/** Shown when a page fails to load, instead of a blank screen. */
+function PageError() {
+  return (
+    <main className="layout page-error">
+      <div className="page-intro">
+        <h1>Something went wrong</h1>
+        <p>This page couldn't load right now. Please try again in a moment.</p>
+        <p>
+          <button type="button" className="page-error-retry" onClick={() => window.location.reload()}>
+            Try again
+          </button>{" "}
+          <NavLink href="/" className="page-back">
+            Back to the portfolio
+          </NavLink>
+        </p>
+      </div>
+      <Footer />
+    </main>
+  );
+}
+
 function matchRoute(pathname) {
   const path = pathname.replace(/\/+$/, "") || "/";
   if (path === "/contact") return { page: "contact" };
@@ -244,15 +266,17 @@ export function PortfolioApp() {
           </nav>
         </header>
 
-        {route.page === "contact" ? (
-          <ContactPage />
-        ) : route.page === "categories" ? (
-          <CategoriesPage />
-        ) : route.page === "category" ? (
-          <CategoryPage key={route.slug} slug={route.slug} onOpen={setActiveImage} />
-        ) : (
-          <HomePage onOpen={setActiveImage} />
-        )}
+        <ErrorBoundary key={pathname} fallback={<PageError />}>
+          {route.page === "contact" ? (
+            <ContactPage />
+          ) : route.page === "categories" ? (
+            <CategoriesPage />
+          ) : route.page === "category" ? (
+            <CategoryPage key={route.slug} slug={route.slug} onOpen={setActiveImage} />
+          ) : (
+            <HomePage onOpen={setActiveImage} />
+          )}
+        </ErrorBoundary>
       </div>
 
       {menuOpen ? (
@@ -369,7 +393,21 @@ export default function App() {
     return (
       <Routes>
         <Route path="/login" element={<Login />} />
-        <Route path="/admin" element={<Admin />} />
+        <Route
+          path="/admin"
+          element={
+            <ErrorBoundary
+              fallback={
+                <p style={{ padding: "2rem", fontFamily: "inherit" }}>
+                  The admin couldn't load (a server error). Reload to try again; if it keeps happening,
+                  check the Logs tab in the Convex dashboard.
+                </p>
+              }
+            >
+              <Admin />
+            </ErrorBoundary>
+          }
+        />
       </Routes>
     );
   }

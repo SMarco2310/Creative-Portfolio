@@ -4,110 +4,11 @@ import { useQuery } from "convex/react";
 import { api } from "../convex/_generated/api";
 import Admin from "./pages/Admin";
 import Login from "./pages/Login";
-import { DEFAULT_PLACEHOLDER } from "./lib/placeholder";
-import { useProgressiveList } from "./hooks/useProgressiveList";
-import { useInfiniteScroll } from "./hooks/useInfiniteScroll";
-import { GALLERY_SIZES, lightboxSizes, toDisplayImage } from "./lib/responsiveImage";
-
-const CARD_SHAPES = ["card-square", "card-tall", "card-vertical", "card-landscape", "card-portrait"];
-const SKELETON_COUNT = 6;
-
-/**
- * Lays items out in one column (<=1024px) or two balanced columns.
- * Shared by real photo cards and loading skeletons so both line up exactly.
- */
-function MasonryGallery({ items, isSingleColumn, renderItem, busy = false }) {
-  const columns = isSingleColumn
-    ? [items]
-    : [items.filter((_, index) => index % 2 === 0), items.filter((_, index) => index % 2 === 1)];
-
-  return (
-    <section className="portfolio-masonry" aria-busy={busy || undefined}>
-      {columns.map((column, index) => (
-        <div
-          className="masonry-column"
-          key={index}
-          style={isSingleColumn ? { width: "100%" } : undefined}
-        >
-          {column.map(renderItem)}
-        </div>
-      ))}
-    </section>
-  );
-}
-
-function SkeletonCard({ className }) {
-  return <div className={`frame image-card is-loading ${className}`} aria-hidden="true" />;
-}
-
-function ImageCard({ image, className, onOpen }) {
-  // "loading" -> shimmer over the placeholder colour; "loaded" -> photo fades
-  // in; "error" -> shimmer stops so a broken photo doesn't look forever busy.
-  const [status, setStatus] = useState("loading");
-
-  return (
-    <button
-      type="button"
-      className={`frame image-card ${className} is-${status}`}
-      onClick={() => onOpen(image)}
-      onContextMenu={(e) => e.preventDefault()}
-      aria-label={`Open ${image.alt}`}
-      style={{ backgroundColor: image.placeholder }}
-    >
-      <img
-        src={image.src}
-        srcSet={image.srcSet}
-        sizes={image.srcSet ? GALLERY_SIZES : undefined}
-        alt={image.alt}
-        // The first photos are what visitors see first: fetch them now and
-        // ahead of everything else. The rest wait until they are near view.
-        loading={image.priority ? "eager" : "lazy"}
-        fetchPriority={image.priority ? "high" : "auto"}
-        decoding="async"
-        onLoad={() => setStatus("loaded")}
-        onError={() => setStatus("error")}
-        style={{ 
-          objectPosition: image.position ?? "50% 50%",
-          userSelect: 'none', 
-          WebkitUserDrag: 'none'
-        }}
-        onContextMenu={(e) => e.preventDefault()}
-        onDragStart={(e) => e.preventDefault()}
-      />
-    </button>
-  );
-}
-
-function NavLink({ href, className, onNavigate, children }) {
-  return (
-    <a
-      href={href}
-      className={className}
-      onClick={(event) => {
-        const url = new URL(href, window.location.origin);
-        if (url.origin !== window.location.origin) {
-          return;
-        }
-
-        event.preventDefault();
-        window.history.pushState({}, "", url.pathname + url.hash);
-        window.dispatchEvent(new PopStateEvent("popstate"));
-
-        if (url.hash) {
-          window.requestAnimationFrame(() => {
-            document.querySelector(url.hash)?.scrollIntoView({ behavior: "smooth" });
-          });
-        } else {
-          window.scrollTo({ top: 0, behavior: "smooth" });
-        }
-
-        onNavigate?.();
-      }}
-    >
-      {children}
-    </a>
-  );
-}
+import { lightboxSizes } from "./lib/responsiveImage";
+import { NavLink } from "./components/NavLink";
+import { Footer } from "./components/Footer";
+import { PhotoGallery } from "./components/Gallery";
+import { CategoriesPage, CategoryPage } from "./pages/Categories";
 
 function MenuToggleIcon({ open = false }) {
   return (
@@ -139,89 +40,32 @@ function ShareIcon() {
   );
 }
 
-function HomePage({ onOpen }) {
-  const [isSingleColumn, setIsSingleColumn] = useState(window.innerWidth <= 1024);
-  const queryResult = useQuery(api.images.listImages);
-  // undefined = the list hasn't arrived yet (show skeletons), [] = no photos.
-  const isLoadingList = queryResult === undefined;
-  const rawImages = queryResult ?? [];
-
-  useEffect(() => {
-    const handleResize = () => setIsSingleColumn(window.innerWidth <= 1024);
-    window.addEventListener('resize', handleResize);
-    return () => window.removeEventListener('resize', handleResize);
-  }, []);
-
-  // Starred images appear first, then the rest in their saved sortOrder.
-  const sorted = [...rawImages].sort((a, b) => {
-    if (a.starred && !b.starred) return -1;
-    if (!a.starred && b.starred) return 1;
+/** Starred photos first, then everything else in its saved order. */
+function homeOrder(rows) {
+  return [...rows].sort((a, b) => {
+    if (a.starred !== b.starred) return a.starred ? -1 : 1;
     return a.sortOrder - b.sortOrder;
   });
+}
 
-  const galleryImages = sorted.map((img, i) => ({
-    ...toDisplayImage(img),
-    alt: img.fileName,
-    position: "50% 50%",
-    className: CARD_SHAPES[i % CARD_SHAPES.length],
-    placeholder: img.placeholder ?? DEFAULT_PLACEHOLDER,
-    priority: i < 2,
-  })).filter((img) => img.src !== null);
-
-  const {
-    visible: visibleImages,
-    hasMore,
-    showMore,
-  } = useProgressiveList(galleryImages, { pageSize: 6 });
-  const { ref: loadMoreRef, isSupported: autoLoads } = useInfiniteScroll({
-    onLoadMore: showMore,
-    enabled: hasMore,
-    watch: visibleImages.length,
-  });
-  const skeletons = CARD_SHAPES.concat(CARD_SHAPES).slice(0, SKELETON_COUNT);
-
+function HomePage({ onOpen }) {
+  const rows = useQuery(api.images.listImages);
   return (
     <main className="layout" id="work">
-      {isLoadingList ? (
-        <MasonryGallery
-          busy
-          items={skeletons}
-          isSingleColumn={isSingleColumn}
-          renderItem={(shape, index) => <SkeletonCard key={index} className={shape} />}
-        />
-      ) : (
-        <MasonryGallery
-          items={visibleImages}
-          isSingleColumn={isSingleColumn}
-          renderItem={(image) => (
-            <ImageCard key={image.src} image={image} className={image.className} onOpen={onOpen} />
-          )}
-        />
-      )}
-
-      {hasMore ? (
-        <div className="load-more-wrap" ref={loadMoreRef}>
-          {/* Scrolling near this marker loads the next batch automatically.
-              The button only appears in browsers without IntersectionObserver. */}
-          {autoLoads ? null : (
-            <button type="button" className="load-more-button" onClick={showMore}>
-              Load more
-            </button>
-          )}
-        </div>
-      ) : null}
-
-      <footer className="footer" id="contact">
-        <div className="footer-contact">
-          <p>smarcoeam2310@gmail.com</p>
-          <p>Accra, Ghana</p>
-        </div>
-        <div className="portfolio-copyright">
-          <p>Copyright © Ammes Art 2026 All rights reserved.</p>
-        </div>
-      </footer>
+      <PhotoGallery rows={rows && homeOrder(rows)} onOpen={onOpen} resetKey="home" />
+      <Footer />
     </main>
   );
+}
+
+/** Which page a path shows. Unknown paths fall back to the home page. */
+function matchRoute(pathname) {
+  const path = pathname.replace(/\/+$/, "") || "/";
+  if (path === "/contact") return { page: "contact" };
+  if (path === "/categories") return { page: "categories" };
+  const category = path.match(/^\/categories\/([^/]+)$/);
+  if (category) return { page: "category", slug: decodeURIComponent(category[1]) };
+  return { page: "home" };
 }
 
 function ContactPage() {
@@ -313,10 +157,11 @@ export function PortfolioApp() {
     return () => window.clearTimeout(timeoutId);
   }, [shareFeedback]);
 
-  const isContactPage = pathname === "/contact";
+  const route = matchRoute(pathname);
 
   const handleShare = async () => {
-    const shareUrl = window.location.origin;
+    // Share the page being viewed, so a category can be sent directly.
+    const shareUrl = window.location.href;
 
     try {
       if (navigator.share) {
@@ -358,6 +203,7 @@ export function PortfolioApp() {
             </NavLink>
             <div className="topbar-links">
               <NavLink href="/">portfolio</NavLink>
+              <NavLink href="/categories">categories</NavLink>
               <NavLink href="/contact">contact</NavLink>
               <a 
                 href="https://paystack.com/pay/support-ammes-art" 
@@ -398,7 +244,15 @@ export function PortfolioApp() {
           </nav>
         </header>
 
-        {isContactPage ? <ContactPage /> : <HomePage onOpen={setActiveImage} />}
+        {route.page === "contact" ? (
+          <ContactPage />
+        ) : route.page === "categories" ? (
+          <CategoriesPage />
+        ) : route.page === "category" ? (
+          <CategoryPage key={route.slug} slug={route.slug} onOpen={setActiveImage} />
+        ) : (
+          <HomePage onOpen={setActiveImage} />
+        )}
       </div>
 
       {menuOpen ? (
@@ -415,6 +269,13 @@ export function PortfolioApp() {
               <div className="menu-links">
                 <NavLink href="/" className="menu-link" onNavigate={() => setMenuOpen(false)}>
                   portfolio
+                </NavLink>
+                <NavLink
+                  href="/categories"
+                  className="menu-link"
+                  onNavigate={() => setMenuOpen(false)}
+                >
+                  categories
                 </NavLink>
                 <NavLink
                   href="/contact"

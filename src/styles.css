@@ -385,6 +385,122 @@ img {
   transform: translateY(-1px);
 }
 
+/* ---------- Categories ---------- */
+
+.page-intro {
+  padding: 1.6rem 0 1.4rem;
+}
+
+.page-intro h1 {
+  margin: 0;
+  font-family: inherit;
+  font-size: 1.05rem;
+  font-weight: 400;
+  letter-spacing: 0.14em;
+  text-transform: lowercase;
+  color: var(--text);
+}
+
+.page-intro p {
+  margin: 0.7rem 0 0;
+  max-width: 56ch;
+  color: var(--muted);
+  font-size: 0.82rem;
+  line-height: 1.5;
+}
+
+.page-back {
+  display: inline-block;
+  margin-bottom: 1rem;
+  color: var(--muted);
+  font-size: 0.62rem;
+  letter-spacing: 0.08em;
+  text-transform: lowercase;
+}
+
+.page-back:hover {
+  color: var(--text);
+}
+
+.category-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 1.6rem 0.8rem;
+}
+
+.category-card {
+  display: grid;
+  /* Cards in a row share its height; keep content at the top so captions
+     line up whether or not a card has a description. */
+  align-content: start;
+  gap: 0.55rem;
+  color: var(--text);
+}
+
+.category-cover {
+  aspect-ratio: 4 / 5;
+  cursor: pointer;
+}
+
+.category-cover img {
+  transition:
+    opacity 220ms ease,
+    transform 600ms ease;
+}
+
+.category-card:hover .category-cover img {
+  transform: scale(1.015);
+}
+
+.category-card-text {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 1rem;
+}
+
+.category-card-name {
+  font-size: 0.78rem;
+  letter-spacing: 0.12em;
+  text-transform: lowercase;
+}
+
+.category-card-count,
+.category-card-description {
+  color: var(--muted);
+  font-size: 0.66rem;
+  letter-spacing: 0.04em;
+}
+
+.category-card-description {
+  line-height: 1.5;
+}
+
+.gallery-empty {
+  padding: 3rem 0;
+  color: var(--muted);
+  font-size: 0.8rem;
+  text-align: center;
+}
+
+@media (max-width: 1024px) {
+  .category-grid {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+
+@media (max-width: 640px) {
+  .category-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .category-card:hover .category-cover img {
+    transform: none;
+  }
+}
+
 .contact-page {
   min-height: calc(100vh - 8rem);
   padding: 2.5rem 6rem 3rem 2.2rem;
